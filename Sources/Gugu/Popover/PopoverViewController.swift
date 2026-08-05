@@ -25,14 +25,17 @@ final class PopoverViewController: NSViewController,
         appState.addQuotesObserver { [weak self] in self?.reloadIfNeeded() }
         appState.addWatchlistObserver { [weak self] in self?.reloadIfNeeded() }
         appState.addSettingsObserver { [weak self] in self?.syncMenuCheckmarks() }
+        appState.addAlertsObserver { [weak self] in self?.reloadIfNeeded() }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 264, height: 320))
-        preferredContentSize = NSSize(width: 264, height: 320)
+        // 4 columns at the default 17pt intercellSpacing need 303pt to fit
+        // (100 name + 72 code + 24 alert + 24 remove + 3×17 spacing + 32 inset).
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 303, height: 320))
+        preferredContentSize = NSSize(width: 303, height: 320)
         setupSubviews()
     }
 
@@ -81,12 +84,17 @@ final class PopoverViewController: NSViewController,
         codeColumn.width = 72
         codeColumn.maxWidth = 72
         codeColumn.resizingMask = .userResizingMask
+        let alertColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("alert"))
+        alertColumn.width = 24
+        alertColumn.maxWidth = 24
+        alertColumn.resizingMask = .userResizingMask
         let removeColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("remove"))
         removeColumn.width = 24
         removeColumn.maxWidth = 24
         removeColumn.resizingMask = .userResizingMask
         tableView.addTableColumn(nameColumn)
         tableView.addTableColumn(codeColumn)
+        tableView.addTableColumn(alertColumn)
         tableView.addTableColumn(removeColumn)
 
         settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
@@ -148,6 +156,8 @@ final class PopoverViewController: NSViewController,
                 return Self.centeredCell(content: Self.makeLabel(quote?.name ?? String(code.dropFirst(2)), nil))
             case "code":
                 return Self.codeCell(code)
+            case "alert":
+                return alertCell(code)
             case "remove":
                 let button = NSButton()
                 button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "移除")
@@ -243,6 +253,31 @@ final class PopoverViewController: NSViewController,
             field.leadingAnchor.constraint(greaterThanOrEqualTo: cell.leadingAnchor, constant: 2),
         ])
         return cell
+    }
+
+    /// Bell button for the alert column. `MenuButton` pops the trigger menu on
+    /// click; hollow + gray when unset, filled + yellow when a trigger is active.
+    private func alertCell(_ code: String) -> NSTableCellView {
+        let button = MenuButton()
+        let trigger = appState.alerts.trigger(for: code)
+        button.image = NSImage(systemSymbolName: trigger == nil ? "bell" : "bell.fill",
+                               accessibilityDescription: "涨跌幅提醒")
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.contentTintColor = trigger == nil ? .secondaryLabelColor : .systemYellow
+        button.toolTip = trigger.map(Self.alertTooltip)
+        button.menu = makeAlertMenu(for: code)
+        return Self.trailingCell(content: button)
+    }
+
+    private static func alertTooltip(_ trigger: AlertTrigger) -> String {
+        switch trigger {
+        case .limitUp: return "涨停提醒"
+        case .limitDown: return "跌停提醒"
+        case .percent(let p):
+            let verb = p > 0 ? "涨超" : "跌超"
+            return "\(verb) \(String(format: "%g", abs(p)))% 提醒"
+        }
     }
 
     // MARK: - Table interaction
@@ -456,6 +491,101 @@ final class PopoverViewController: NSViewController,
                 subItem.state = matchesCurrent(subItem) ? .on : .off
             }
         }
+    }
+
+    // MARK: - Price alerts
+
+    /// Carries the code through menu actions; `trigger` is nil for the
+    /// "自定义…" and "关闭提醒" items (the former uses a different action).
+    private struct AlertMenuTarget {
+        let code: String
+        let trigger: AlertTrigger?
+    }
+
+    /// Signed percent display: "+5" for a rise alert, "-5" for a drop alert.
+    private static func signedPercent(_ value: Double) -> String {
+        value > 0 ? "+\(String(format: "%g", value))" : String(format: "%g", value)
+    }
+
+    private func makeAlertMenu(for code: String) -> NSMenu {
+        let menu = NSMenu()
+        let current = appState.alerts.trigger(for: code)
+
+        // 涨停/跌停 form their own group at the top (they only exist for
+        // A-shares, which have a daily limit; HK/US have none).
+        let isAShare = StockAPIClient.isAShare(code: code)
+
+        if isAShare {
+            for (title, trigger) in [("涨停", AlertTrigger.limitUp), ("跌停", AlertTrigger.limitDown)] {
+                let item = NSMenuItem(title: title, action: #selector(setAlertTrigger(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = AlertMenuTarget(code: code, trigger: trigger)
+                item.state = current == trigger ? .on : .off
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+
+        // Presets plus, when a custom value is active, that value itself — so
+        // the current threshold is always visible and checked. A custom value
+        // that equals a preset is already shown, so it's not duplicated.
+        var percentValues = [8.0, 5.0, 3.0, -3.0, -5.0, -8.0]
+        if case .percent(let p) = current, !percentValues.contains(p) {
+            percentValues.append(p)
+        }
+        percentValues.sort(by: >)
+
+        for preset in percentValues {
+            let trigger = AlertTrigger.percent(preset)
+            let item = NSMenuItem(title: Self.signedPercent(preset) + "%",
+                                  action: #selector(setAlertTrigger(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = AlertMenuTarget(code: code, trigger: trigger)
+            item.state = current == trigger ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        let custom = NSMenuItem(title: "自定义", action: #selector(customAlertThreshold(_:)), keyEquivalent: "")
+        custom.target = self
+        custom.representedObject = AlertMenuTarget(code: code, trigger: nil)
+        menu.addItem(custom)
+
+        if current != nil {
+            menu.addItem(.separator())
+            let off = NSMenuItem(title: "关闭提醒", action: #selector(setAlertTrigger(_:)), keyEquivalent: "")
+            off.target = self
+            off.representedObject = AlertMenuTarget(code: code, trigger: nil)
+            menu.addItem(off)
+        }
+        return menu
+    }
+
+    @objc private func setAlertTrigger(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? AlertMenuTarget else { return }
+        appState.setAlertTrigger(target.trigger, for: target.code)
+    }
+
+    @objc private func customAlertThreshold(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? AlertMenuTarget else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "设置涨跌幅提醒阈值"
+        alert.informativeText = "输入百分比数值：正数表示上涨提醒（如 5），负数表示下跌提醒（如 -5）"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 24))
+        if case .percent(let p) = appState.alerts.trigger(for: target.code) {
+            field.stringValue = Self.signedPercent(p)
+        }
+        alert.accessoryView = field
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(text), value != 0 else { return }
+        appState.setAlertTrigger(.percent(value), for: target.code)
     }
 }
 

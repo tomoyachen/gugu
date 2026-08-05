@@ -7,9 +7,15 @@ final class AppState {
     let watchlist = WatchlistStore()
     let settings = SettingsStore()
     let api = StockAPIClient()
+    let alerts = AlertStore()
+    let notifier = AlertNotifier()
 
     /// Keyed by prefixed code, e.g. "sh600519".
     private(set) var quotes: [String: Quote] = [:]
+
+    /// Per-code "was past its threshold last tick" (in-memory only). A nil
+    /// entry marks the first observation this session.
+    private var alertStates: [String: Bool] = [:]
 
     private var timer: Timer?
     private var isFetching = false
@@ -17,10 +23,13 @@ final class AppState {
     private var quotesObservers: [() -> Void] = []
     private var watchlistObservers: [() -> Void] = []
     private var settingsObservers: [() -> Void] = []
+    private var alertsObservers: [() -> Void] = []
 
     func start() {
         watchlist.onChange = { [weak self] in self?.notifyWatchlist() }
         settings.onChange = { [weak self] in self?.notifySettings() }
+        alerts.onChange = { [weak self] in self?.notifyAlerts() }
+        Task { await notifier.refreshAuthStatus() }
         startTimer()
         refreshNow()
         // Re-assert the login item in case the app bundle moved between launches.
@@ -55,11 +64,36 @@ final class AppState {
             guard let self else { return }
             do {
                 self.quotes = try await self.api.fetchQuotes(codes: codes)
+                self.evaluateAlerts()
             } catch {
                 // Keep stale quotes on network failure.
             }
             self.isFetching = false
             self.notifyQuotes()
+        }
+    }
+
+    /// Runs the alert state machine over the fresh quotes. Only codes with a
+    /// threshold are considered; cheap (linear in watchlist size).
+    private func evaluateAlerts() {
+        for code in watchlist.codes {
+            guard let trigger = alerts.trigger(for: code),
+                  let quote = quotes[code] else { continue }
+
+            let inZone = AlertGate.isInZone(percent: quote.percent, price: quote.price,
+                                            limitUp: quote.limitUp, limitDown: quote.limitDown,
+                                            trigger: trigger)
+            // `alertStates[code]` is nil on first observation (launch, or a
+            // freshly-set trigger): AlertGate never fires then, because the
+            // user is looking at the app — an already-past stock must not notify.
+            if AlertGate.shouldFire(previousInZone: alertStates[code], currentInZone: inZone) {
+                notifier.postAlert(code: code, name: quote.name, percent: quote.percent, trigger: trigger)
+                // Notify once, then disable the alert for this stock.
+                alerts.setTrigger(nil, for: code)
+                alertStates.removeValue(forKey: code)
+            } else {
+                alertStates[code] = inZone
+            }
         }
     }
 
@@ -75,7 +109,23 @@ final class AppState {
     }
 
     func removeFromWatchlist(code: String) {
+        alertStates.removeValue(forKey: code)
         watchlist.remove(code)
+    }
+
+    /// Sets (or, with `nil`, clears) the alert threshold for a code. The
+    /// threshold itself is kept when a stock leaves the watchlist, so
+    /// re-adding it restores the bell.
+    func setAlertTrigger(_ trigger: AlertTrigger?, for code: String) {
+        if case .percent(let value) = trigger, value == 0 { return }
+        alerts.setTrigger(trigger, for: code)
+        alertStates.removeValue(forKey: code) // re-arm: next eval seeds without firing
+        if trigger == nil {
+            notifier.removeAlert(for: code)
+        } else {
+            Task { await notifier.ensureAuthorization() } // lazy prompt on first set
+            evaluateAlerts() // seed against cached quotes
+        }
     }
 
     func moveWatchlistItem(code: String, toRow row: Int) {
@@ -129,8 +179,10 @@ final class AppState {
     func addQuotesObserver(_ observer: @escaping () -> Void) { quotesObservers.append(observer) }
     func addWatchlistObserver(_ observer: @escaping () -> Void) { watchlistObservers.append(observer) }
     func addSettingsObserver(_ observer: @escaping () -> Void) { settingsObservers.append(observer) }
+    func addAlertsObserver(_ observer: @escaping () -> Void) { alertsObservers.append(observer) }
 
     private func notifyQuotes() { quotesObservers.forEach { $0() } }
     private func notifyWatchlist() { watchlistObservers.forEach { $0() } }
     private func notifySettings() { settingsObservers.forEach { $0() } }
+    private func notifyAlerts() { alertsObservers.forEach { $0() } }
 }

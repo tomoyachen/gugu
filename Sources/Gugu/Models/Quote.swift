@@ -12,4 +12,8 @@ struct Quote {
     let high: Double?
     let low: Double?
     let time: String?
+    /// A-share daily limit prices (exchange-rounded, so the resulting percent
+    /// is not exactly 10%); nil for HK/US, which have no daily limit.
+    let limitUp: Double?
+    let limitDown: Double?
 }

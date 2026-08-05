@@ -80,7 +80,8 @@ final class StockAPIClient {
             if key.hasPrefix("pv") { continue } // e.g. v_pv_none_match
             let fields = String(text[payloadRange]).components(separatedBy: "~")
             // Field layout is identical across A-share / HK / US: name, code, price,
-            // prevClose at [1..4], time [30], change [31], percent [32], high [33], low [34].
+            // prevClose at [1..4], time [30], change [31], percent [32], high [33],
+            // low [34], and (A-shares only) limit-up [47] / limit-down [48].
             guard fields.count >= 35 else { continue }
             quotes[key] = Quote(
                 code: key,
@@ -91,7 +92,11 @@ final class StockAPIClient {
                 change: Double(fields[31]),
                 high: Double(fields[33]),
                 low: Double(fields[34]),
-                time: fields[30]
+                time: fields[30],
+                // Fields 47/48 are the daily-limit prices only in the A-share
+                // layout; for HK/US those indices hold unrelated data.
+                limitUp: Self.isAShare(code: key) && fields.count > 48 ? Double(fields[47]) : nil,
+                limitDown: Self.isAShare(code: key) && fields.count > 48 ? Double(fields[48]) : nil
             )
         }
         return quotes
@@ -103,6 +108,12 @@ final class StockAPIClient {
     /// exchange-traded funds/ETFs ("ETF"), and indices ("ZS", e.g. 上证指数).
     private static func isSearchableType(_ type: String) -> Bool {
         type.hasPrefix("GP") || type == "ETF" || type == "ZS"
+    }
+
+    /// A-share markets have exchange-computed daily limit prices; HK/US don't,
+    /// and the limit fields hold unrelated data in their quote layout.
+    static func isAShare(code: String) -> Bool {
+        code.hasPrefix("sh") || code.hasPrefix("sz") || code.hasPrefix("bj")
     }
 
     private static func decodeText(_ data: Data) -> String? {

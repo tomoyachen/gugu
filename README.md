@@ -24,6 +24,11 @@ open Gugu.app       # 运行
 swift run Gugu
 ```
 
+> ⚠️ 注意：`swift run` 出来的裸进程没有 bundle identifier，**无法发送系统通知**
+> （提醒、开机启动 这类能力会被跳过）。`swift run` 下提醒触发时会打印到终端
+> （`Gugu [dev] 提醒触发 …`）。要测试真实通知，请用 `./build.sh` 打包后
+> `open Gugu.app`。
+
 自检（跑一遍真实数据管线后退出）：
 ```bash
 swift run Gugu --selftest
