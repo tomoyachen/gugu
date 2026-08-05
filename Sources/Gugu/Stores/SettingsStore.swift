@@ -26,6 +26,13 @@ enum ColorScheme: String {
             return nil
         }
     }
+
+    /// The scheme's up/down color for an alert's direction: `rise` true → up
+    /// color, false → down color. `nil` in the `.default` scheme (native
+    /// monochrome), mirroring `color(forPercent:)`.
+    func alertColor(rise: Bool) -> NSColor? {
+        color(forPercent: rise ? 1 : -1)
+    }
 }
 
 final class SettingsStore {

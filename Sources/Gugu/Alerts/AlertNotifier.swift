@@ -51,12 +51,19 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = name
         switch trigger {
-        case .percent(let p):
-            // Signed threshold: positive = rise alert, negative = drop alert.
-            let direction = (percent ?? 0) < 0 ? "跌" : "涨"
-            let verb = p < 0 ? "已跌破" : "已超"
-            let label = p > 0 ? "+\(Self.percent(p))%" : "-\(Self.percent(p))%"
-            content.body = "\(direction)幅 \(Self.percent(percent ?? 0))%，\(verb) \(label) 阈值"
+        case .percent(let value, let direction):
+            // Direction is explicit; the threshold is a magnitude.
+            let movement = (percent ?? 0) < 0 ? "跌" : "涨"
+            let verb: String
+            let label: String
+            if value == 0 {
+                verb = direction == .rise ? "已涨至" : "已跌破"
+                label = "0%"
+            } else {
+                verb = direction == .rise ? "已超" : "已跌破"
+                label = (direction == .rise ? "+" : "-") + Self.percent(value) + "%"
+            }
+            content.body = "\(movement)幅 \(Self.percent(percent ?? 0))%，\(verb) \(label) 阈值"
         case .limitUp:
             content.body = "已涨停（涨幅 \(Self.percent(percent ?? 0))%）"
         case .limitDown:

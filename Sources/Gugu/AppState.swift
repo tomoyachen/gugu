@@ -117,7 +117,6 @@ final class AppState {
     /// threshold itself is kept when a stock leaves the watchlist, so
     /// re-adding it restores the bell.
     func setAlertTrigger(_ trigger: AlertTrigger?, for code: String) {
-        if case .percent(let value) = trigger, value == 0 { return }
         alerts.setTrigger(trigger, for: code)
         alertStates.removeValue(forKey: code) // re-arm: next eval seeds without firing
         if trigger == nil {

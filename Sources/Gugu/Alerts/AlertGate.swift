@@ -11,17 +11,18 @@ import Foundation
 /// looking at the app.
 enum AlertGate {
     /// Whether a quote is past an alert trigger:
-    /// - `.percent(p)` with p > 0: rise alert (percent >= p); p < 0: drop alert
-    ///   (percent <= p).
+    /// - `.percent(value, direction)`: rise alert when `percent >= value`, drop
+    ///   alert when `percent <= -value`. A `value` of 0 fires at the zero
+    ///   crossing, with `direction` deciding which way.
     /// - `.limitUp` / `.limitDown`: the price has reached the exchange's exact
     ///   daily-limit price (nil for HK/US, which have no daily limit).
     static func isInZone(percent: Double?, price: Double?,
                          limitUp: Double?, limitDown: Double?,
                          trigger: AlertTrigger) -> Bool {
         switch trigger {
-        case .percent(let p):
+        case .percent(let value, let direction):
             guard let percent else { return false }
-            return p > 0 ? percent >= p : percent <= p
+            return direction == .rise ? percent >= value : percent <= -value
         case .limitUp:
             guard let price, let limitUp, limitUp > 0 else { return false }
             return price >= limitUp

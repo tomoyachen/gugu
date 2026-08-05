@@ -256,7 +256,8 @@ final class PopoverViewController: NSViewController,
     }
 
     /// Bell button for the alert column. `MenuButton` pops the trigger menu on
-    /// click; hollow + gray when unset, filled + yellow when a trigger is active.
+    /// click; hollow + gray when unset, filled + tinted by the alert's up/down
+    /// direction under the selected color scheme.
     private func alertCell(_ code: String) -> NSTableCellView {
         let button = MenuButton()
         let trigger = appState.alerts.trigger(for: code)
@@ -264,19 +265,39 @@ final class PopoverViewController: NSViewController,
                                accessibilityDescription: "涨跌幅提醒")
         button.imagePosition = .imageOnly
         button.isBordered = false
-        button.contentTintColor = trigger == nil ? .secondaryLabelColor : .systemYellow
+        button.contentTintColor = bellTint(for: trigger)
         button.toolTip = trigger.map(Self.alertTooltip)
         button.menu = makeAlertMenu(for: code)
         return Self.trailingCell(content: button)
+    }
+
+    /// Bell tint follows the alert's up/down direction under the selected color
+    /// scheme; gray only when unset. When no up/down color applies (`.default`
+    /// scheme) falls back to yellow so an active alert stays distinct from the
+    /// unset bell.
+    private func bellTint(for trigger: AlertTrigger?) -> NSColor {
+        guard let trigger else { return .secondaryLabelColor }
+        let rise: Bool
+        switch trigger {
+        case .limitUp:
+            rise = true
+        case .limitDown:
+            rise = false
+        case .percent(_, let direction):
+            rise = direction == .rise
+        }
+        return appState.settings.colorScheme.alertColor(rise: rise) ?? .systemYellow
     }
 
     private static func alertTooltip(_ trigger: AlertTrigger) -> String {
         switch trigger {
         case .limitUp: return "涨停提醒"
         case .limitDown: return "跌停提醒"
-        case .percent(let p):
-            let verb = p > 0 ? "涨超" : "跌超"
-            return "\(verb) \(String(format: "%g", abs(p)))% 提醒"
+        case .percent(let value, let direction):
+            let verb = value == 0
+                ? (direction == .rise ? "涨至" : "跌至")
+                : (direction == .rise ? "涨超" : "跌超")
+            return "\(verb) \(String(format: "%g", value))% 提醒"
         }
     }
 
@@ -502,9 +523,14 @@ final class PopoverViewController: NSViewController,
         let trigger: AlertTrigger?
     }
 
-    /// Signed percent display: "+5" for a rise alert, "-5" for a drop alert.
-    private static func signedPercent(_ value: Double) -> String {
-        value > 0 ? "+\(String(format: "%g", value))" : String(format: "%g", value)
+    /// "+8%" for a rise preset, "-8%" for a drop preset; the zero threshold is
+    /// "↑0%"/"↓0%" so its direction stays visible.
+    private static func percentTitle(value: Double, direction: AlertDirection) -> String {
+        if value == 0 {
+            return direction == .rise ? "↑0%" : "↓0%"
+        }
+        let sign = direction == .rise ? "+" : "-"
+        return "\(sign)\(String(format: "%g", value))%"
     }
 
     private func makeAlertMenu(for code: String) -> NSMenu {
@@ -526,24 +552,49 @@ final class PopoverViewController: NSViewController,
             menu.addItem(.separator())
         }
 
-        // Presets plus, when a custom value is active, that value itself — so
-        // the current threshold is always visible and checked. A custom value
-        // that equals a preset is already shown, so it's not duplicated.
-        var percentValues = [8.0, 5.0, 3.0, -3.0, -5.0, -8.0]
-        if case .percent(let p) = current, !percentValues.contains(p) {
-            percentValues.append(p)
-        }
-        percentValues.sort(by: >)
+        // Presets as signed values; the sign picks the direction (< 0 → drop,
+        // > 0 → rise) and 0% is contextual on the current price.
+        let currentPercent = appState.quotes[code]?.percent
+        var added: [(value: Double, direction: AlertDirection)] = []
 
-        for preset in percentValues {
-            let trigger = AlertTrigger.percent(preset)
-            let item = NSMenuItem(title: Self.signedPercent(preset) + "%",
+        func addPercentItem(_ value: Double, _ direction: AlertDirection) {
+            added.append((value, direction))
+            let trigger = AlertTrigger.percent(value: value, direction: direction)
+            let item = NSMenuItem(title: Self.percentTitle(value: value, direction: direction),
                                   action: #selector(setAlertTrigger(_:)),
                                   keyEquivalent: "")
             item.target = self
             item.representedObject = AlertMenuTarget(code: code, trigger: trigger)
             item.state = current == trigger ? .on : .off
             menu.addItem(item)
+        }
+
+        for signed in [8.0, 5.0, 3.0, 0.0, -3.0, -5.0, -8.0] {
+            if signed < 0 {
+                addPercentItem(abs(signed), .drop)
+            } else if signed > 0 {
+                addPercentItem(signed, .rise)
+            } else {
+                // 0%: direction follows the current price — above zero → watch
+                // for a drop to 0 ("↓0%"), below zero → a rise to 0 ("↑0%"). At
+                // exactly zero (or no quote) there's no direction to pick, so
+                // show "-" disabled.
+                if let currentPercent, currentPercent != 0 {
+                    addPercentItem(0, currentPercent > 0 ? .drop : .rise)
+                } else {
+                    let placeholder = NSMenuItem(title: "-", action: nil, keyEquivalent: "")
+                    placeholder.isEnabled = false
+                    menu.addItem(placeholder)
+                }
+            }
+        }
+
+        // A custom trigger not in the presets (and not the 0 row) stays visible
+        // and checked.
+        if case .percent(let value, let direction) = current,
+           value != 0,
+           !added.contains(where: { $0.value == value && $0.direction == direction }) {
+            addPercentItem(value, direction)
         }
 
         menu.addItem(.separator())
@@ -573,19 +624,29 @@ final class PopoverViewController: NSViewController,
 
         let alert = NSAlert()
         alert.messageText = "设置涨跌幅提醒阈值"
-        alert.informativeText = "输入百分比数值：正数表示上涨提醒（如 5），负数表示下跌提醒（如 -5）"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 24))
-        if case .percent(let p) = appState.alerts.trigger(for: target.code) {
-            field.stringValue = Self.signedPercent(p)
+        alert.informativeText = "请选择上涨或下跌方向，并输入百分比数值（如 5）。"
+
+        let directionPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 64, height: 24), pullsDown: false)
+        directionPopup.addItems(withTitles: ["涨至", "跌至"])
+        let valueField = NSTextField(frame: NSRect(x: 72, y: 0, width: 90, height: 24))
+        if case .percent(let value, let direction) = appState.alerts.trigger(for: target.code) {
+            valueField.stringValue = String(format: "%g", value)
+            directionPopup.selectItem(at: direction == .rise ? 0 : 1)
         }
-        alert.accessoryView = field
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 24))
+        accessory.addSubview(directionPopup)
+        accessory.addSubview(valueField)
+        alert.accessoryView = accessory
         alert.addButton(withTitle: "确定")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Double(text), value != 0 else { return }
-        appState.setAlertTrigger(.percent(value), for: target.code)
+        let text = valueField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let magnitude = Double(text) else { return }
+        let value = abs(magnitude)
+        let direction: AlertDirection = directionPopup.indexOfSelectedItem == 0 ? .rise : .drop
+        appState.setAlertTrigger(.percent(value: value, direction: direction), for: target.code)
     }
 }
 

@@ -21,13 +21,22 @@ func runAlertGateSelfTest() -> Bool {
         AlertGate.isInZone(percent: percent, price: price, limitUp: limitUp, limitDown: limitDown, trigger: trigger)
     }
 
-    // Signed percent: + = rise alert, - = drop alert, never the other direction.
-    guard inZone(6.0, nil, nil, nil, .percent(5.0)) else { return false }
-    guard !inZone(4.0, nil, nil, nil, .percent(5.0)) else { return false }
-    guard inZone(-6.0, nil, nil, nil, .percent(-5.0)) else { return false }
-    guard !inZone(-4.0, nil, nil, nil, .percent(-5.0)) else { return false }
-    guard !inZone(-6.0, nil, nil, nil, .percent(5.0)) else { return false }
-    guard !inZone(6.0, nil, nil, nil, .percent(-5.0)) else { return false }
+    // Direction is explicit: a rise alert never fires on a drop, and vice versa.
+    guard inZone(6.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
+    guard !inZone(4.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
+    guard inZone(-6.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+    guard !inZone(-4.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+    guard !inZone(-6.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
+    guard !inZone(6.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+
+    // Zero threshold: direction decides which way the crossing fires; at exactly
+    // 0 both are in zone (the boundary belongs to both sides).
+    guard inZone(0.5, nil, nil, nil, .percent(value: 0, direction: .rise)) else { return false }
+    guard !inZone(-0.5, nil, nil, nil, .percent(value: 0, direction: .rise)) else { return false }
+    guard inZone(-0.5, nil, nil, nil, .percent(value: 0, direction: .drop)) else { return false }
+    guard !inZone(0.5, nil, nil, nil, .percent(value: 0, direction: .drop)) else { return false }
+    guard inZone(0.0, nil, nil, nil, .percent(value: 0, direction: .rise)) else { return false }
+    guard inZone(0.0, nil, nil, nil, .percent(value: 0, direction: .drop)) else { return false }
 
     // A-share daily limit: detected by price, independent of percent rounding.
     // A stock whose limit price lands at 10.05 but +9.95% still triggers.
@@ -41,7 +50,7 @@ func runAlertGateSelfTest() -> Bool {
     guard !inZone(nil, 200.0, nil, nil, .limitDown) else { return false }
 
     // nil percent (suspended) never satisfies a percent trigger.
-    guard !inZone(nil, nil, nil, nil, .percent(-5.0)) else { return false }
+    guard !inZone(nil, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
     return true
 }
 
