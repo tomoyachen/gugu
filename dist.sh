@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 NAME="Gugu"
 ARCHS="${ARCHS:---arch arm64 --arch x86_64}"
 OUT_DIR="dist"
-APP="$NAME.app"
+APP="$OUT_DIR/$NAME.app"
 BIN="$APP/Contents/MacOS/$NAME"
 DMG="$OUT_DIR/$NAME.dmg"
 
