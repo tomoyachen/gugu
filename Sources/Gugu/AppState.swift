@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ServiceManagement
 
@@ -64,7 +65,7 @@ final class AppState {
             guard let self else { return }
             do {
                 self.quotes = try await self.api.fetchQuotes(codes: codes)
-                self.evaluateAlerts()
+                await self.evaluateAlerts()
             } catch {
                 // Keep stale quotes on network failure.
             }
@@ -75,7 +76,7 @@ final class AppState {
 
     /// Runs the alert state machine over the fresh quotes. Only codes with a
     /// threshold are considered; cheap (linear in watchlist size).
-    private func evaluateAlerts() {
+    private func evaluateAlerts() async {
         for code in watchlist.codes {
             guard let trigger = alerts.trigger(for: code),
                   let quote = quotes[code] else { continue }
@@ -87,7 +88,7 @@ final class AppState {
             // freshly-set trigger): AlertGate never fires then, because the
             // user is looking at the app — an already-past stock must not notify.
             if AlertGate.shouldFire(previousInZone: alertStates[code], currentInZone: inZone) {
-                notifier.postAlert(code: code, name: quote.name, percent: quote.percent, trigger: trigger)
+                await notifier.postAlert(code: code, name: quote.name, percent: quote.percent, trigger: trigger)
                 // Notify once, then disable the alert for this stock.
                 alerts.setTrigger(nil, for: code)
                 alertStates.removeValue(forKey: code)
@@ -122,8 +123,31 @@ final class AppState {
         if trigger == nil {
             notifier.removeAlert(for: code)
         } else {
-            Task { await notifier.ensureAuthorization() } // lazy prompt on first set
-            evaluateAlerts() // seed against cached quotes
+            Task { // lazy prompt on first set
+                let status = await notifier.ensureAuthorization()
+                if status == .denied {
+                    await MainActor.run { presentNotificationsDeniedAlert() }
+                }
+            }
+            Task { await evaluateAlerts() } // seed against cached quotes
+        }
+    }
+
+    /// Notification permission was denied (macOS won't re-prompt after a
+    /// denial). Point the user at System Settings, otherwise the alert bell
+    /// would fail silently forever.
+    @MainActor
+    private func presentNotificationsDeniedAlert() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "通知权限未开启"
+        alert.informativeText = "涨跌幅提醒需要系统通知权限。请在「系统设置 → 通知 → Gugu」中开启通知，否则提醒无法送达。"
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
         }
     }
 

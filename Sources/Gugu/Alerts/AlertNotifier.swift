@@ -30,9 +30,11 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Lazily prompt. Called on the first threshold set — the natural moment of
-    /// user intent — never at launch. The OS won't re-prompt after denial.
-    func ensureAuthorization() async {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+    /// user intent — never at launch. Returns the resulting status so callers
+    /// can react to a denial (the OS won't re-prompt after denial).
+    @discardableResult
+    func ensureAuthorization() async -> UNAuthorizationStatus {
+        guard Bundle.main.bundleIdentifier != nil else { return .notDetermined }
         let status = await center.notificationSettings().authorizationStatus
         switch status {
         case .notDetermined:
@@ -45,9 +47,19 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
         @unknown default:
             break
         }
+        return authState
     }
 
-    func postAlert(code: String, name: String, percent: Double?, trigger: AlertTrigger) {
+    /// Fresh read of the authorization status at post time. The cached
+    /// `authState` can go stale when the user toggles the permission in System
+    /// Settings while the app is running; re-reading avoids needing a relaunch.
+    private func isAuthorizedNow() async -> Bool {
+        guard Bundle.main.bundleIdentifier != nil else { return false }
+        authState = await center.notificationSettings().authorizationStatus
+        return authState == .authorized
+    }
+
+    func postAlert(code: String, name: String, percent: Double?, trigger: AlertTrigger) async {
         let content = UNMutableNotificationContent()
         content.title = name
         switch trigger {
@@ -78,17 +90,20 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
             print("Gugu [dev] 提醒触发 \(code) \(name): \(content.body)")
             return
         }
-        guard authState == .authorized else { return }
+        guard await isAuthorizedNow() else {
+            print("Gugu: 提醒被跳过（通知权限未开启）\(code) \(name)")
+            return
+        }
 
         // A tiny positive interval defers delivery out of the current tick.
         let timeTrigger = UNTimeIntervalNotificationTrigger(timeInterval: 0.1, repeats: false)
         // Per-code identifier: posting with the same id replaces any pending
         // request, so duplicates can never stack in the center.
         let request = UNNotificationRequest(identifier: "alert-\(code)", content: content, trigger: timeTrigger)
-        center.add(request) { error in
-            if let error {
-                print("Gugu: notification post failed: \(error)")
-            }
+        do {
+            try await center.add(request)
+        } catch {
+            print("Gugu: notification post failed: \(error)")
         }
     }
 
