@@ -76,6 +76,12 @@ final class AppState {
 
     /// Runs the alert state machine over the fresh quotes. Only codes with a
     /// threshold are considered; cheap (linear in watchlist size).
+    ///
+    /// `@MainActor` is essential: `postAlert` awaits on a background executor,
+    /// and without it the continuation — and the `setTrigger(nil, ...)` →
+    /// `onChange` → table `reloadData()` chain it runs — would resume on a
+    /// background thread and crash AppKit with an autolayout threading violation.
+    @MainActor
     private func evaluateAlerts() async {
         for code in watchlist.codes {
             guard let trigger = alerts.trigger(for: code),
