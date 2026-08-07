@@ -64,7 +64,8 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.title = name
         switch trigger {
         case .percent(let value, let direction):
-            // Direction is explicit; the threshold is a magnitude.
+            // The threshold is a signed 涨跌幅 (+8 = 涨至+8%, -8 = 跌至-8%);
+            // direction only picks the verb.
             let movement = (percent ?? 0) < 0 ? "跌" : "涨"
             let verb: String
             let label: String
@@ -73,7 +74,7 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
                 label = "0%"
             } else {
                 verb = direction == .rise ? "已超" : "已跌破"
-                label = (direction == .rise ? "+" : "-") + Self.percent(value) + "%"
+                label = AlertTrigger.signedPercent(value)
             }
             content.body = "\(movement)幅 \(Self.percent(percent ?? 0))%，\(verb) \(label) 阈值"
         case .limitUp:

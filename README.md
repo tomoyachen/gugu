@@ -19,6 +19,12 @@
 open Gugu.app       # 运行
 ```
 
+打包分发（dmg）：
+```bash
+./Scripts/make_dmg.sh   # 带样式的 dmg：磁盘图标 + 引导背景 + Applications 拖拽布局，产物 dist/Gugu.dmg
+./dist.sh               # 快速 dmg：通用二进制（arm64+x86_64）+ ad-hoc 签名，无样式，产物 dist/Gugu.dmg
+```
+
 开发迭代（无需打包）：
 ```bash
 swift run Gugu

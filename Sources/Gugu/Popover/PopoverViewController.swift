@@ -297,7 +297,7 @@ final class PopoverViewController: NSViewController,
             let verb = value == 0
                 ? (direction == .rise ? "涨至" : "跌至")
                 : (direction == .rise ? "涨超" : "跌超")
-            return "\(verb) \(String(format: "%g", value))% 提醒"
+            return "\(verb) \(AlertTrigger.signedPercent(value)) 提醒"
         }
     }
 
@@ -523,14 +523,12 @@ final class PopoverViewController: NSViewController,
         let trigger: AlertTrigger?
     }
 
-    /// "+8%" for a rise preset, "-8%" for a drop preset; the zero threshold is
-    /// "↑0%"/"↓0%" so its direction stays visible.
+    /// "↗+8%" for a rise threshold, "↘-8%" for a drop: the arrow carries the
+    /// direction while the sign is the 涨跌幅 value itself, so a custom "跌至
+    /// -2" reads "↘-2%" and its sign is never flipped by the direction.
     private static func percentTitle(value: Double, direction: AlertDirection) -> String {
-        if value == 0 {
-            return direction == .rise ? "↑0%" : "↓0%"
-        }
-        let sign = direction == .rise ? "+" : "-"
-        return "\(sign)\(String(format: "%g", value))%"
+        let arrow = direction == .rise ? "↗" : "↘"
+        return "\(arrow) \(AlertTrigger.signedPercent(value))"
     }
 
     private func makeAlertMenu(for code: String) -> NSMenu {
@@ -571,12 +569,12 @@ final class PopoverViewController: NSViewController,
 
         for signed in [8.0, 5.0, 3.0, 0.0, -3.0, -5.0, -8.0] {
             if signed < 0 {
-                addPercentItem(abs(signed), .drop)
+                addPercentItem(signed, .drop)
             } else if signed > 0 {
                 addPercentItem(signed, .rise)
             } else {
                 // 0%: direction follows the current price — above zero → watch
-                // for a drop to 0 ("↓0%"), below zero → a rise to 0 ("↑0%"). At
+                // for a drop to 0 ("↘0%"), below zero → a rise to 0 ("↗0%"). At
                 // exactly zero (or no quote) there's no direction to pick, so
                 // show "-" disabled.
                 if let currentPercent, currentPercent != 0 {
@@ -589,15 +587,22 @@ final class PopoverViewController: NSViewController,
             }
         }
 
+        menu.addItem(.separator())
+
         // A custom trigger not in the presets (and not the 0 row) stays visible
-        // and checked.
+        // and checked in the 自定义 group, above the 自定义 opener.
         if case .percent(let value, let direction) = current,
            value != 0,
            !added.contains(where: { $0.value == value && $0.direction == direction }) {
-            addPercentItem(value, direction)
+            let trigger = AlertTrigger.percent(value: value, direction: direction)
+            let item = NSMenuItem(title: Self.percentTitle(value: value, direction: direction),
+                                  action: #selector(setAlertTrigger(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = AlertMenuTarget(code: code, trigger: trigger)
+            item.state = .on
+            menu.addItem(item)
         }
-
-        menu.addItem(.separator())
 
         let custom = NSMenuItem(title: "自定义", action: #selector(customAlertThreshold(_:)), keyEquivalent: "")
         custom.target = self
@@ -624,7 +629,7 @@ final class PopoverViewController: NSViewController,
 
         let alert = NSAlert()
         alert.messageText = "设置涨跌幅提醒阈值"
-        alert.informativeText = "请选择上涨或下跌方向，并输入百分比数值（如 5）。"
+        alert.informativeText = "请选择方向，并输入涨跌幅阈值（正数或负数均可，如 8、-8）。"
 
         let directionPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 64, height: 24), pullsDown: false)
         directionPopup.addItems(withTitles: ["涨至", "跌至"])
@@ -643,10 +648,9 @@ final class PopoverViewController: NSViewController,
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let text = valueField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let magnitude = Double(text) else { return }
-        let value = abs(magnitude)
+        guard let threshold = Double(text) else { return }
         let direction: AlertDirection = directionPopup.indexOfSelectedItem == 0 ? .rise : .drop
-        appState.setAlertTrigger(.percent(value: value, direction: direction), for: target.code)
+        appState.setAlertTrigger(.percent(value: threshold, direction: direction), for: target.code)
     }
 }
 

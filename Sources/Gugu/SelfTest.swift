@@ -22,12 +22,13 @@ func runAlertGateSelfTest() -> Bool {
     }
 
     // Direction is explicit: a rise alert never fires on a drop, and vice versa.
+    // The value is a signed 涨跌幅 threshold (+5 = 涨至+5%, -5 = 跌至-5%).
     guard inZone(6.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
     guard !inZone(4.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
-    guard inZone(-6.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
-    guard !inZone(-4.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+    guard inZone(-6.0, nil, nil, nil, .percent(value: -5.0, direction: .drop)) else { return false }
+    guard !inZone(-4.0, nil, nil, nil, .percent(value: -5.0, direction: .drop)) else { return false }
     guard !inZone(-6.0, nil, nil, nil, .percent(value: 5.0, direction: .rise)) else { return false }
-    guard !inZone(6.0, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+    guard !inZone(6.0, nil, nil, nil, .percent(value: -5.0, direction: .drop)) else { return false }
 
     // Zero threshold: direction decides which way the crossing fires; at exactly
     // 0 both are in zone (the boundary belongs to both sides).
@@ -50,7 +51,7 @@ func runAlertGateSelfTest() -> Bool {
     guard !inZone(nil, 200.0, nil, nil, .limitDown) else { return false }
 
     // nil percent (suspended) never satisfies a percent trigger.
-    guard !inZone(nil, nil, nil, nil, .percent(value: 5.0, direction: .drop)) else { return false }
+    guard !inZone(nil, nil, nil, nil, .percent(value: -5.0, direction: .drop)) else { return false }
     return true
 }
 
