@@ -55,6 +55,38 @@ func runAlertGateSelfTest() -> Bool {
     return true
 }
 
+/// Offline test for reminder settings: local-time "HH:mm" parsing (the custom
+/// reminder's time field) and the fixed preset times/weekdays. The scheduling
+/// itself is a thin `UNCalendarNotificationTrigger` fan-out guarded by the
+/// bundle check, so the pure logic worth testing is here.
+func runReminderSelfTest() -> Bool {
+    // Parse valid local wall-clock times.
+    guard let t = ReminderStore.parseTime("10:00"), t.hour == 10, t.minute == 0 else { return false }
+    guard let t = ReminderStore.parseTime("9:05"), t.hour == 9, t.minute == 5 else { return false }
+    guard let t = ReminderStore.parseTime("00:00"), t.hour == 0, t.minute == 0 else { return false }
+    guard let t = ReminderStore.parseTime("23:59"), t.hour == 23, t.minute == 59 else { return false }
+    // Reject out-of-range and malformed input.
+    guard ReminderStore.parseTime("24:00") == nil else { return false }
+    guard ReminderStore.parseTime("10:60") == nil else { return false }
+    guard ReminderStore.parseTime("10") == nil else { return false }
+    guard ReminderStore.parseTime("10:") == nil else { return false }
+    guard ReminderStore.parseTime("abc") == nil else { return false }
+    guard ReminderStore.parseTime("") == nil else { return false }
+
+    // Preset defaults: A-share open 09:30, close 15:00, reverse-repo 15:00,
+    // all weekdays (Gregorian 2 = Mon … 6 = Fri) and all pinned to the
+    // exchange's home zone, Beijing (UTC+8, no DST) — the reminder tracks the
+    // market, not the user's location.
+    guard PresetReminder.marketOpen.hour == 9, PresetReminder.marketOpen.minute == 30 else { return false }
+    guard PresetReminder.marketClose.hour == 15, PresetReminder.marketClose.minute == 0 else { return false }
+    guard PresetReminder.reverseRepo.hour == 15, PresetReminder.reverseRepo.minute == 0 else { return false }
+    guard PresetReminder.marketOpen.weekdays == [2, 3, 4, 5, 6] else { return false }
+    let marketZone = PresetReminder.marketOpen.timeZone
+    guard marketZone.identifier == "Asia/Shanghai",
+          marketZone.secondsFromGMT() == 8 * 3600 else { return false }
+    return true
+}
+
 /// Diagnostic: run `Gugu --selftest` to exercise the real data pipeline headlessly
 /// (search + cross-market quote fetch through AppState), then exit.
 ///
@@ -68,6 +100,8 @@ func runSelfTest() {
     Task { @MainActor in
         let alertPassed = runAlertGateSelfTest()
         print("SELFTEST alert gate: \(alertPassed ? "PASS" : "FAIL")")
+        let reminderPassed = runReminderSelfTest()
+        print("SELFTEST reminders: \(reminderPassed ? "PASS" : "FAIL")")
 
         let appState = AppState()
         for code in ["sh600519", "hk00700", "usAAPL", "usTME"] {
@@ -107,6 +141,7 @@ func runSelfTest() {
         print("SELFTEST search apple -> \(english.map { "\($0.name)(\($0.code))" }.prefix(4).joined(separator: ", "))")
 
         passed = alertPassed
+            && reminderPassed
             && quotes.count >= 3
             && quotes["sh600519"]?.name == "贵州茅台"
             && hasAShareLimit

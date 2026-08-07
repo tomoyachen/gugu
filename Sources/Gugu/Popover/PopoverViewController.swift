@@ -452,6 +452,28 @@ final class PopoverViewController: NSViewController,
         colorItem.submenu = colorMenu
         menu.addItem(colorItem)
 
+        let remindItem = NSMenuItem(title: "提醒我", action: nil, keyEquivalent: "")
+        let remindMenu = NSMenu()
+        for preset in PresetReminder.allCases {
+            let item = NSMenuItem(title: preset.title, action: #selector(togglePresetReminder(_:)), keyEquivalent: "")
+            item.representedObject = preset.rawValue
+            item.target = self
+            remindMenu.addItem(item)
+        }
+        remindMenu.addItem(.separator())
+        let customItem = NSMenuItem(title: "自定义提醒", action: #selector(editCustomReminder(_:)), keyEquivalent: "")
+        customItem.target = self
+        remindMenu.addItem(customItem)
+        // Hidden unless a custom reminder has been set (mirrors the alert menu's
+        // 关闭提醒, which only appears when a trigger exists). The menu is built
+        // once, so menuWillOpen re-syncs the visibility on every open.
+        let customOff = NSMenuItem(title: "关闭自定义提醒", action: #selector(clearCustomReminder), keyEquivalent: "")
+        customOff.target = self
+        customOff.isHidden = !appState.reminders.customEnabled
+        remindMenu.addItem(customOff)
+        remindItem.submenu = remindMenu
+        menu.addItem(remindItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "q")
@@ -483,6 +505,62 @@ final class PopoverViewController: NSViewController,
         appState.setLaunchAtStartup(on)
     }
 
+    // MARK: - Reminders
+
+    @objc private func togglePresetReminder(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = PresetReminder(rawValue: raw) else { return }
+        appState.setPresetReminder(preset, enabled: !appState.reminders.isPresetEnabled(preset))
+    }
+
+    @objc private func clearCustomReminder() {
+        appState.clearCustomReminder()
+    }
+
+    /// Dialog for the custom reminder: a local-time "HH:mm" field plus content.
+    /// A new reminder is enabled immediately; re-opening edits the existing one.
+    @objc private func editCustomReminder(_ sender: NSMenuItem) {
+        let alert = NSAlert()
+        alert.messageText = "设置自定义提醒"
+        alert.informativeText = "输入提醒时间和内容，每天重复提醒。"
+
+        let timeField = NSTextField(frame: NSRect(x: 0, y: 28, width: 80, height: 24))
+        timeField.placeholderString = "10:00"
+        if let hour = appState.reminders.customHour, let minute = appState.reminders.customMinute {
+            timeField.stringValue = String(format: "%02d:%02d", hour, minute)
+        } else {
+            timeField.stringValue = "09:00"
+        }
+        let contentField = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        contentField.stringValue = appState.reminders.customContent
+        contentField.placeholderString = "提醒内容，如：记得申购逆回购"
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 52))
+        accessory.addSubview(timeField)
+        accessory.addSubview(contentField)
+        alert.accessoryView = accessory
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        guard let parsed = ReminderStore.parseTime(timeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            presentInvalidTimeAlert()
+            return
+        }
+        let content = contentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        appState.setCustomReminder(hour: parsed.hour, minute: parsed.minute,
+                                   content: content.isEmpty ? "自定义提醒" : content)
+    }
+
+    private func presentInvalidTimeAlert() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "时间格式不正确"
+        alert.informativeText = "请输入 HH:mm 格式的本地时间，如 10:00。"
+        alert.addButton(withTitle: "确定")
+        alert.runModal()
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -495,6 +573,21 @@ final class PopoverViewController: NSViewController,
         guard let menu = settingsButton.menu else { return }
         for item in menu.items {
             guard let submenu = item.submenu else { continue }
+            if item.title == "提醒我" {
+                // Mixed item kinds: preset toggles + custom opener + disable.
+                for subItem in submenu.items {
+                    if let raw = subItem.representedObject as? String,
+                       let preset = PresetReminder(rawValue: raw) {
+                        subItem.state = appState.reminders.isPresetEnabled(preset) ? .on : .off
+                    } else if subItem.title == "自定义提醒" {
+                        subItem.state = appState.reminders.customEnabled ? .on : .off
+                    } else if subItem.title == "关闭自定义提醒" {
+                        // Only offer the disable option when a reminder exists.
+                        subItem.isHidden = !appState.reminders.customEnabled
+                    }
+                }
+                continue
+            }
             let matchesCurrent: (NSMenuItem) -> Bool
             switch item.title {
             case "刷新间隔":

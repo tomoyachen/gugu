@@ -9,6 +9,7 @@ final class AppState {
     let settings = SettingsStore()
     let api = StockAPIClient()
     let alerts = AlertStore()
+    let reminders = ReminderStore()
     let notifier = AlertNotifier()
 
     /// Keyed by prefixed code, e.g. "sh600519".
@@ -30,9 +31,23 @@ final class AppState {
         watchlist.onChange = { [weak self] in self?.notifyWatchlist() }
         settings.onChange = { [weak self] in self?.notifySettings() }
         alerts.onChange = { [weak self] in self?.notifyAlerts() }
+        reminders.onChange = { [weak self] in self?.rescheduleReminders() }
         Task { await notifier.refreshAuthStatus() }
         startTimer()
         refreshNow()
+        // Rebuild the scheduled reminder requests: calendar triggers survive a
+        // relaunch on their own, but re-adding is idempotent, clears anything
+        // stale left by an interrupted toggle, and re-anchors the custom
+        // reminder to the current time zone.
+        rescheduleReminders()
+        // A calendar trigger is pinned to the time zone baked into its
+        // components. Presets pin Asia/Shanghai and are unaffected by travel;
+        // the custom reminder is pinned to `.current`, so a timezone change (a
+        // flight) must re-anchor it to the new local time.
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.rescheduleReminders()
+        }
         // Re-assert the login item in case the app bundle moved between launches.
         if settings.launchAtStartup {
             applyLaunchAtStartup(true)
@@ -129,25 +144,72 @@ final class AppState {
         if trigger == nil {
             notifier.removeAlert(for: code)
         } else {
-            Task { // lazy prompt on first set
-                let status = await notifier.ensureAuthorization()
-                if status == .denied {
-                    await MainActor.run { presentNotificationsDeniedAlert() }
-                }
-            }
+            ensureNotificationAuth() // lazy prompt on first set
             Task { await evaluateAlerts() } // seed against cached quotes
+        }
+    }
+
+    // MARK: - Reminders
+
+    func setPresetReminder(_ preset: PresetReminder, enabled: Bool) {
+        reminders.setPreset(preset, enabled: enabled)
+        if enabled { ensureNotificationAuth() }
+    }
+
+    func setCustomReminder(hour: Int, minute: Int, content: String) {
+        reminders.setCustom(hour: hour, minute: minute, content: content)
+        ensureNotificationAuth()
+    }
+
+    func clearCustomReminder() {
+        reminders.clearCustom()
+    }
+
+    /// Rebuild the pending reminder requests from the current settings. Called
+    /// on every `ReminderStore` change, at launch, and on timezone change;
+    /// `AlertNotifier` no-ops (printing for the dev pipeline) when unbundled.
+    func rescheduleReminders() {
+        notifier.removeReminders()
+        for preset in PresetReminder.allCases where reminders.isPresetEnabled(preset) {
+            notifier.scheduleReminder(id: "reminder-\(preset.rawValue)",
+                                      title: preset.title,
+                                      body: preset.body,
+                                      hour: preset.hour,
+                                      minute: preset.minute,
+                                      weekdays: preset.weekdays,
+                                      timeZone: preset.timeZone)
+        }
+        if reminders.customEnabled,
+           let hour = reminders.customHour,
+           let minute = reminders.customMinute {
+            notifier.scheduleReminder(id: "reminder-custom",
+                                      title: "自定义提醒",
+                                      body: reminders.customContent,
+                                      hour: hour,
+                                      minute: minute,
+                                      weekdays: [],
+                                      timeZone: .current)
+        }
+    }
+
+    private func ensureNotificationAuth() {
+        Task {
+            let status = await notifier.ensureAuthorization()
+            if status == .denied {
+                await MainActor.run { presentNotificationsDeniedAlert() }
+            }
         }
     }
 
     /// Notification permission was denied (macOS won't re-prompt after a
     /// denial). Point the user at System Settings, otherwise the alert bell
-    /// would fail silently forever.
+    /// and reminders would fail silently forever.
     @MainActor
     private func presentNotificationsDeniedAlert() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "通知权限未开启"
-        alert.informativeText = "涨跌幅提醒需要系统通知权限。请在「系统设置 → 通知 → Gugu」中开启通知，否则提醒无法送达。"
+        alert.informativeText = "涨跌幅提醒和定时提醒需要系统通知权限。请在「系统设置 → 通知 → Gugu」中开启通知，否则提醒无法送达。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn {

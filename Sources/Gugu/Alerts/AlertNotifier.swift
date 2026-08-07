@@ -113,6 +113,73 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .sound])
     }
 
+    // MARK: - Scheduled reminders
+
+    /// Clear every scheduled reminder before re-adding, so a disabled reminder
+    /// is fully gone and a changed custom reminder can't stack a second daily
+    /// request. `removePendingNotificationRequests` tolerates identifiers that
+    /// were never scheduled.
+    func removeReminders() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        var ids: [String] = []
+        for id in Self.reminderIDs {
+            ids.append(id)
+            for weekday in 2...6 { ids.append("\(id)-wk\(weekday)") }
+        }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// Schedule a repeating calendar reminder.
+    ///
+    /// `weekdays` empty → fires every day; otherwise one repeating request per
+    /// weekday (Gregorian: 2 = Mon … 6 = Fri). The `timeZone` is baked into the
+    /// `DateComponents`, which pins the fire time to that zone:
+    /// - Presets pass the exchange's fixed `Asia/Shanghai`, so the reminder
+    ///   tracks the A-share market wherever the user is — 收盘提醒 stays at
+    ///   Beijing 15:00 (= 16:00 JST) after a flight to Japan.
+    /// - The custom reminder passes `.current` and is re-anchored on
+    ///   `NSSystemTimeZoneDidChange`, so a 10:00 set in China fires at 10:00 in
+    ///   whatever zone the device is in.
+    func scheduleReminder(id: String, title: String, body: String,
+                          hour: Int, minute: Int, weekdays: [Int], timeZone: TimeZone) {
+        guard Bundle.main.bundleIdentifier != nil else {
+            let when = String(format: "%02d:%02d (%@)", hour, minute, timeZone.abbreviation() ?? timeZone.identifier)
+            print("Gugu [dev] 已排定提醒 \(title): \(when)\(weekdays.isEmpty ? "（每天）" : "（工作日）")")
+            return
+        }
+        if weekdays.isEmpty {
+            addReminder(id: id, hour: hour, minute: minute, weekday: nil, timeZone: timeZone, title: title, body: body)
+        } else {
+            for weekday in weekdays {
+                addReminder(id: "\(id)-wk\(weekday)", hour: hour, minute: minute,
+                            weekday: weekday, timeZone: timeZone, title: title, body: body)
+            }
+        }
+    }
+
+    private func addReminder(id: String, hour: Int, minute: Int, weekday: Int?, timeZone: TimeZone,
+                             title: String, body: String) {
+        var comps = DateComponents()
+        comps.hour = hour
+        comps.minute = minute
+        comps.weekday = weekday
+        comps.timeZone = timeZone
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+    }
+
+    /// The canonical reminder request identifiers (`scheduleReminder` fans each
+    /// weekday out to "\(id)-wk\(weekday)").
+    private static let reminderIDs = ["reminder-marketOpen",
+                                      "reminder-marketClose",
+                                      "reminder-reverseRepo",
+                                      "reminder-custom"]
+
     private static func percent(_ value: Double) -> String {
         abs(value).formatted(.number.precision(.fractionLength(2)))
     }
