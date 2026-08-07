@@ -59,28 +59,18 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
         return authState == .authorized
     }
 
-    func postAlert(code: String, name: String, percent: Double?, trigger: AlertTrigger) async {
+    func postAlert(code: String, name: String, price: Double?, percent: Double?, trigger: AlertTrigger) async {
         let content = UNMutableNotificationContent()
         content.title = name
         switch trigger {
-        case .percent(let value, let direction):
-            // The threshold is a signed 涨跌幅 (+8 = 涨至+8%, -8 = 跌至-8%);
-            // direction only picks the verb.
+        case .percent:
+            // The movement verb follows the sign of the live percent (跌/涨).
             let movement = (percent ?? 0) < 0 ? "跌" : "涨"
-            let verb: String
-            let label: String
-            if value == 0 {
-                verb = direction == .rise ? "已涨至" : "已跌破"
-                label = "0%"
-            } else {
-                verb = direction == .rise ? "已超" : "已跌破"
-                label = AlertTrigger.signedPercent(value)
-            }
-            content.body = "\(movement)幅 \(Self.percent(percent ?? 0))%，\(verb) \(label) 阈值"
+            content.body = "现价 \(Self.price(price))，\(movement)幅 \(Self.percent(percent ?? 0))%。"
         case .limitUp:
-            content.body = "已涨停（涨幅 \(Self.percent(percent ?? 0))%）"
+            content.body = "现价 \(Self.price(price))，涨停。"
         case .limitDown:
-            content.body = "已跌停（跌幅 \(Self.percent(percent ?? 0))%）"
+            content.body = "现价 \(Self.price(price))，跌停。"
         }
         content.sound = .default
 
@@ -125,5 +115,12 @@ final class AlertNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private static func percent(_ value: Double) -> String {
         abs(value).formatted(.number.precision(.fractionLength(2)))
+    }
+
+    /// Matches the price formatting used in the status-bar text; `--` when the
+    /// quote carries no price (HK/US tickers can be missing one at alert time).
+    private static func price(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        return String(format: "%.2f", value)
     }
 }

@@ -94,7 +94,7 @@ final class AppState {
             // freshly-set trigger): AlertGate never fires then, because the
             // user is looking at the app — an already-past stock must not notify.
             if AlertGate.shouldFire(previousInZone: alertStates[code], currentInZone: inZone) {
-                await notifier.postAlert(code: code, name: quote.name, percent: quote.percent, trigger: trigger)
+                await notifier.postAlert(code: code, name: quote.name, price: quote.price, percent: quote.percent, trigger: trigger)
                 // Notify once, then disable the alert for this stock.
                 alerts.setTrigger(nil, for: code)
                 alertStates.removeValue(forKey: code)
